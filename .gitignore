@@ -1,0 +1,22 @@
+# Source documents (kept locally, not versioned)
+*.docx
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+build/
+dist/
+
+# Profiler outputs
+*.ncu-rep
+*.nsys-rep
+*.sqlite
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
