@@ -155,7 +155,7 @@ def main():
         )
 
         # Benchmark PyTorch GPU.
-        torch_ms = benchmark_gpu(
+        torch_ms = benchmark_gpu(c
             lambda: A_gpu + B_gpu
         )
 
