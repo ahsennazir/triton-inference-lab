@@ -10,6 +10,21 @@ GPU kernel engineering and performance research for transformer inference, built
 
 The lab implements, profiles and benchmarks inference kernels against strong baselines (PyTorch, cuBLAS/cuBLASLt, FlashAttention), with a first focus on **small-M GEMM for autoregressive decoding**. It does not assume Triton wins: the aim is to measure where it helps, explain why, and document where it doesn't.
 
+## Design
+
+Each experiment flows through four stages:
+
+| Stage | Location | Role |
+| --- | --- | --- |
+| 1. Model loading | `utils/model_loader.py` | Load model, tokenizer, weights and config |
+| 2. Experiment selection | `experiments/` | Choose the operation to replace (e.g. `nn.Linear` / GEMM) |
+| 3. Kernel integration | `kernels/` | Retrieve and connect the Triton implementation |
+| 4. Experiment execution | `benchmarks/`, `profiling/`, `reports/` | Execute, validate, benchmark and profile |
+
+The experiment decides **what** computation gets replaced; the kernel decides **how** it executes.
+
+For example: load **Qwen3-4B** → replace **`nn.Linear`** → plug in **`gemm_kernel.py`** → compare original PyTorch against Triton.
+
 ## Kernels
 
 | Module | Focus |
