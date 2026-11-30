@@ -6,9 +6,9 @@
 
 GPU kernel engineering and performance research for transformer inference, built with [Triton](https://github.com/triton-lang/triton).
 
-> Can workload-aware and hardware-aware Triton kernel specialization improve transformer inference performance over established GPU implementations while maintaining numerical accuracy?
+> Can runtime-context-aware selection among pre-optimised Triton kernels improve end-to-end LLM decode performance over strong static, shape-keyed and compiler-generated baselines?
 
-The lab implements, profiles and benchmarks inference kernels against strong baselines (PyTorch, cuBLAS/cuBLASLt, FlashAttention), with a first focus on **small-M GEMM for autoregressive decoding**. It does not assume Triton wins: the aim is to measure where it helps, explain why, and document where it doesn't.
+The lab implements, profiles and benchmarks inference kernels against strong baselines (PyTorch, cuBLAS/cuBLASLt, FlashAttention), with a first investigation into **decode attention under ragged KV lengths**: whether the KV-length distribution within a batch changes the optimal execution strategy when shape-based selection cannot tell the batches apart. See the [research scope](docs/research_scope.md). It does not assume Triton wins: the aim is to measure where it helps, explain why, and document where it doesn't.
 
 ## Design
 
@@ -48,7 +48,7 @@ Requires Python 3.10+ and a CUDA-capable GPU.
 
 ## Docs
 
-- [Project specification](PROJECT_SPEC.md)
+- [Project specification](PROJECT_SPEC.md) · [Research scope](docs/research_scope.md)
 - [Methodology](docs/methodology.md) · [Architecture](docs/architecture.md) · [Hardware](docs/hardware.md) · [Research questions](docs/research_questions.md)
 
 ## License
