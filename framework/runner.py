@@ -1,0 +1,185 @@
+"""Experiment orchestration shared by every kernel.
+
+A kernel's ``run.py`` supplies its minimal ``CONFIG`` and a ``build(config) -> Workload`` function,
+then calls ``main(CONFIG, build, module=__spec__.name)``. The workflow is:
+
+    validate config -> build inputs -> correctness -> warm-up + benchmark (no profiler)
+    -> optional nsys profiling in a child process -> metadata.json -> summary
+"""
+
+from __future__ import annotations
+
+import argparse
+import random
+import sys
+import traceback
+from dataclasses import dataclass
+from typing import Any, Callable
+
+import torch
+
+from framework import metadata as md
+from framework.benchmark import run_benchmark, under_profiler
+from framework.config import SHARED, config_hash, validate_config
+from framework.correctness import compare, tolerance_for
+from framework.profiling import run_nsys
+
+
+@dataclass
+class Workload:
+    """What a kernel provides to the framework for one configuration.
+
+    run:        launch the kernel into pre-allocated buffers and return the output tensor.
+                Called many times; must not allocate or validate on the hot path.
+    reference:  compute the expected output with a trusted implementation.
+    reference_description: human-readable statement of the reference, stored in metadata.
+    kernel_info: optional; returns compiled-kernel facts (registers, spills, ...).
+    """
+
+    run: Callable[[], torch.Tensor]
+    reference: Callable[[], torch.Tensor]
+    reference_description: str
+    kernel_info: Callable[[], dict[str, Any]] | None = None
+
+
+def seed_everything(seed: int) -> None:
+    random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+
+
+def _profile_child(name: str, workload: Workload) -> int:
+    """Runs under nsys: compile + warm up, then the annotated workload. No timing here."""
+    import nvtx
+
+    bench = SHARED["benchmark"]
+    with nvtx.annotate(f"{name}:warmup", color="green"):
+        for _ in range(bench["warmup_iterations"]):
+            workload.run()
+        torch.cuda.synchronize()
+    with nvtx.annotate(f"{name}:measured_workload", color="blue"):
+        for _ in range(bench["measurement_iterations"]):
+            workload.run()
+        torch.cuda.synchronize()
+    return 0
+
+
+def _print_summary(meta: dict[str, Any], path: str) -> None:
+    corr = meta.get("correctness") or {}
+    bench = meta.get("benchmark") or {}
+    prof = meta.get("profiling") or {}
+    print(f"\n== {meta['experiment']['name']}  [{meta['status']}]")
+    print(f"   source   {meta['source']['commit_id']}  config {meta['source']['config_hash']}")
+    if corr:
+        print(f"   correct  {'PASS' if corr['passed'] else 'FAIL'}  max_abs={corr['max_abs_error']:.3e}  "
+              f"max_rel={corr['max_rel_error']:.3e}  (atol={corr['tolerance']['atol']}, rtol={corr['tolerance']['rtol']})")
+    for key in ("kernel", "end_to_end"):
+        if key in bench:
+            b = bench[key]
+            print(f"   {key:<10} median {b['median']:.3f} us  mean {b['mean']:.3f}  std {b['std']:.3f}  "
+                  f"min {b['min']:.3f}  max {b['max']:.3f}  ({b['method']})")
+    if prof:
+        print(f"   nsys     {prof.get('status')}  {prof.get('report_path') or prof.get('reason') or prof.get('log', '')}")
+    if meta.get("error"):
+        print(f"   error    {meta['error']['message']}")
+    print(f"   metadata {path}\n")
+
+
+def experiment_name(module: str) -> str:
+    """'kernels.rmsnorm.run' -> 'rmsnorm'."""
+    parts = module.split(".")
+    return parts[-2] if len(parts) > 1 else parts[0]
+
+
+def main(
+    config: dict[str, Any],
+    build: Callable[[dict[str, Any]], Workload],
+    *,
+    module: str,
+    argv: list[str] | None = None,
+) -> int:
+    name = experiment_name(module)
+    parser = argparse.ArgumentParser(description=f"{name} experiment")
+    parser.add_argument("--no-profile", action="store_true", help="skip Nsight Systems even if enabled in config")
+    parser.add_argument("--benchmark-under-profiler", action="store_true",
+                        help="allow benchmarking while an external profiler is attached")
+    parser.add_argument("--profile-child", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+
+    validate_config(config)
+    seed_everything(SHARED["seed"])
+
+    if args.profile_child:
+        return _profile_child(name, build(config))
+
+    if under_profiler() and not args.benchmark_under_profiler:
+        print("error: this process is running under Nsight Systems. Run the experiment directly; "
+              "profiling is launched separately by the framework (or pass --benchmark-under-profiler).",
+              file=sys.stderr)
+        return 2
+
+    git = md.git_info()
+    cfg_hash = config_hash(config)
+    source_id = md.commit_id(git)
+    artifact_dir = md.create_artifact_dir(name, source_id, cfg_hash)
+
+    meta: dict[str, Any] = {
+        "schema_version": md.SCHEMA_VERSION,
+        "status": "running",
+        "started_utc": md.utc_now(),
+        "experiment": {"name": name, "module": module},
+        "source": {**git, "commit_id": source_id, "config_hash": cfg_hash},
+        "artifact_dir": md.relative(artifact_dir),
+        "configuration": {"kernel": config, "shared": SHARED},
+        "environment": md.environment_info(),
+        "correctness": None,
+        "kernel_info": None,
+        "benchmark": None,
+        "profiling": None,
+    }
+
+    exit_code = 0
+    try:
+        workload = build(config)
+
+        output = workload.run()
+        torch.cuda.synchronize()
+        tol = tolerance_for(config, config["dtype"])
+        meta["correctness"] = {
+            "input_dtype": config["dtype"],
+            "input_shape": list(config["input_shape"]),
+            **compare(output, workload.reference(), reference=workload.reference_description, **tol),
+        }
+        if workload.kernel_info:
+            meta["kernel_info"] = workload.kernel_info()
+
+        if not meta["correctness"]["passed"]:
+            meta["status"] = "correctness_failed"
+            exit_code = 1
+        else:
+            bench = SHARED["benchmark"]
+            meta["benchmark"] = run_benchmark(
+                workload.run,
+                warmup_iterations=bench["warmup_iterations"],
+                measurement_iterations=bench["measurement_iterations"],
+                calls_per_sample=bench["calls_per_sample"],
+                allow_under_profiler=args.benchmark_under_profiler,
+            )
+            prof_cfg = SHARED["profiling"]
+            if prof_cfg["enabled"] and not args.no_profile:
+                meta["profiling"] = run_nsys(module, artifact_dir, prof_cfg)
+            else:
+                meta["profiling"] = {"status": "disabled"}
+            meta["status"] = "completed"
+    except Exception as exc:
+        meta["status"] = "error"
+        meta["error"] = {"message": f"{type(exc).__name__}: {exc}", "traceback": traceback.format_exc()}
+        exit_code = 1
+    finally:
+        meta["finished_utc"] = md.utc_now()
+        path = md.write_metadata(artifact_dir, meta)
+        _print_summary(meta, md.relative(path))
+
+    if meta["status"] == "error":
+        print(meta["error"]["traceback"], file=sys.stderr)
+    return exit_code
