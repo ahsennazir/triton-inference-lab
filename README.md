@@ -10,6 +10,18 @@ GPU kernel engineering and performance research for transformer inference, built
 
 The lab implements, profiles and benchmarks inference kernels against strong baselines (PyTorch, cuBLAS/cuBLASLt, FlashAttention), with a first investigation into **decode attention under ragged KV lengths**: whether the KV-length distribution within a batch changes the optimal execution strategy when shape-based selection cannot tell the batches apart. See the [research scope](docs/research_scope.md). It does not assume Triton wins: the aim is to measure where it helps, explain why, and document where it doesn't.
 
+---
+
+**🚧 In active development: kernels are being forged, one warp at a time.**
+
+### Now developing: RMSNorm kernel (LLM-inference variant) for low-end GPUs
+
+$$
+y_i = \frac{x_i}{\sqrt{\dfrac{1}{N}\sum_{j=1}^{N} x_j^{2} + \varepsilon}}
+$$
+
+---
+
 ## Design
 
 Each experiment flows through four stages:
