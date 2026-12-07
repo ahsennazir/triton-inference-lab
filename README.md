@@ -2,6 +2,14 @@
   <img src="docs/banner.jpeg" alt="Triton Inference Lab" width="100%">
 </p>
 
+<p align="center"><b>🚧 In active development: kernels are being forged, one warp at a time.</b></p>
+
+### Now developing: RMSNorm kernel (LLM-inference variant) for low-end GPUs
+
+$$
+y_i = \frac{x_i}{\sqrt{\dfrac{1}{N}\sum_{j=1}^{N} x_j^{2} + \varepsilon}}
+$$
+
 # Triton Inference Lab
 
 GPU kernel engineering and performance research for transformer inference, built with [Triton](https://github.com/triton-lang/triton).
