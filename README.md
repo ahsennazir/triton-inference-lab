@@ -17,34 +17,58 @@ The lab implements, profiles and benchmarks inference kernels against strong bas
 ### Now developing: RMSNorm kernel (LLM-inference variant) for low-end GPUs
 
 $$
-y_i = \gamma_i \cdot \frac{x_i}{\sqrt{\dfrac{1}{N}\sum_{j=1}^{N} x_j^{2} + \varepsilon}}
+y_i = \gamma_i \cdot \frac{x_i}{\sqrt{\dfrac{1}{H}\sum_{j=1}^{H} x_j^{2} + \varepsilon}}
 $$
 
 Where:
-- $x$: input vector.
-- $N$: hidden dimension.
+- $x$: input hidden-state vector.
+- $H$: hidden dimension.
 - $\varepsilon$: numerical stability constant.
 - $\gamma$: learnable scaling vector, with one parameter per hidden dimension.
-
-**Benchmark architecture:** Qwen3
-
-**Input:** hidden states, whose shape depends on the inference phase.
-
-| Phase | Shape | Description |
-| --- | --- | --- |
-| Prefill | $(B,\ S,\ H)$ | Whole prompt processed at once: $S$ tokens per sequence |
-| Decode | $(B,\ H)$ | One new token per sequence per step |
-
-Where:
-- $B$: batch size.
-- $S$: sequence length.
-- $H$: hidden dimension.
 
 <p align="center">
   <img src="docs/rmsnorm_profile.png" alt="NVIDIA Nsight Systems profile of the RMSNorm workload" width="100%">
   <br>
   <em>NVIDIA Nsight Systems profile report for workload measurement with our custom Triton kernel</em>
 </p>
+
+#### Workload specification
+
+| Parameter | Value |
+| --- | --- |
+| Reference architecture | Qwen3 |
+| Hidden dimension ($H$) | 1024 |
+| Precision | BF16 for inputs, weights and all kernel computation |
+| Normalisation axis | Last dimension ($H$) |
+| $\varepsilon$ | $10^{-6}$ |
+
+#### Input shapes
+
+| Phase | General shape | Benchmarked shape | Description |
+| --- | --- | --- | --- |
+| Prefill | $(B,\ S,\ H)$ | $(1,\ S,\ 1024)$ | Whole prompt processed at once: $S$ tokens per sequence |
+| Decode | $(B,\ H)$ | $(1,\ 1024)$ | One new token per sequence per step |
+
+Where:
+- $B$: batch size.
+- $S$: sequence length.
+- $H$: hidden dimension.
+
+---
+
+## Experimental setup
+
+### Hardware
+
+| Property | Value |
+| --- | --- |
+| GPU | NVIDIA RTX 2000 Ada Generation |
+| Memory | 16 GB |
+| Compute capability | 8.9 |
+| Streaming multiprocessors (SMs) | 22 |
+| Warp size | 32 threads |
+| Max warps per SM | 48 |
+| Max threads per SM | 1,536 |
 
 ---
 
