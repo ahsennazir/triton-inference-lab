@@ -8,8 +8,6 @@ GPU kernel engineering and performance research for transformer inference, built
 
 > Can runtime-context-aware selection among pre-optimised Triton kernels improve end-to-end LLM decode performance over strong static, shape-keyed and compiler-generated baselines?
 
-The lab implements, profiles and benchmarks inference kernels against strong baselines (PyTorch, cuBLAS/cuBLASLt, FlashAttention), with a first investigation into **decode attention under ragged KV lengths**: whether the KV-length distribution within a batch changes the optimal execution strategy when shape-based selection cannot tell the batches apart. See the [research scope](docs/research_scope.md). It does not assume Triton wins: the aim is to measure where it helps, explain why, and document where it doesn't.
-
 ---
 
 **🚧 In active development: kernels are being forged, one warp at a time.**
