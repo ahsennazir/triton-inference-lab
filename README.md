@@ -17,8 +17,27 @@ The lab implements, profiles and benchmarks inference kernels against strong bas
 ### Now developing: RMSNorm kernel (LLM-inference variant) for low-end GPUs
 
 $$
-y_i = \frac{x_i}{\sqrt{\dfrac{1}{N}\sum_{j=1}^{N} x_j^{2} + \varepsilon}}
+y_i = \gamma_i \cdot \frac{x_i}{\sqrt{\dfrac{1}{N}\sum_{j=1}^{N} x_j^{2} + \varepsilon}}
 $$
+
+Where:
+- $x$: input vector.
+- $N$: hidden dimension.
+- $\varepsilon$: numerical stability constant.
+- $\gamma$: learnable scaling vector, with one parameter per hidden dimension.
+
+**Benchmark architecture:** Qwen3
+
+**Input:** hidden states with shape
+
+$$
+(B,\ S,\ H)
+$$
+
+Where:
+- $B$: batch size.
+- $S$: sequence length.
+- $H$: hidden dimension.
 
 ---
 
