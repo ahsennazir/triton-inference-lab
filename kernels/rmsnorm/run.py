@@ -7,7 +7,6 @@
 import sys
 
 import torch
-import triton
 
 from framework.config import SHARED, resolve_dtype
 from framework.runner import Workload, main
@@ -19,25 +18,27 @@ def build(config: dict) -> Workload:
     k = config
     x = torch.randn(k["input_shape"], dtype=resolve_dtype(k["dtype"]), device=SHARED["device"])
     y = torch.empty_like(x)
-    check_supported(x, k["block_size"])
+    # gamma: one parameter per hidden dimension, in the input dtype, initialised to ones.
+    weight = torch.ones(x.shape[-1], dtype=x.dtype, device=x.device)
+    check_supported(x, weight, k["block_size"])
 
     def run() -> torch.Tensor:
-        run_rmsnorm(x, y, k["block_size"], k["eps"], k["num_warps"])
+        run_rmsnorm(x, y, weight, k["block_size"], k["eps"], k["num_warps"])
         return y
 
     def kernel_info() -> dict:
-        compiled = run_rmsnorm(x, y, k["block_size"], k["eps"], k["num_warps"])
+        compiled = run_rmsnorm(x, y, weight, k["block_size"], k["eps"], k["num_warps"])
         return {
             "registers_per_thread": compiled.n_regs,
             "spilled_registers": compiled.n_spills,
             "shared_memory_bytes": compiled.metadata.shared,
             "num_warps": compiled.metadata.num_warps,
-            "grid": [triton.cdiv(x.numel(), k["block_size"])],
+            "grid": [x.numel() // x.shape[-1]],
         }
 
     return Workload(
         run=run,
-        reference=lambda: rmsnorm_reference(x, k["eps"]),
+        reference=lambda: rmsnorm_reference(x, weight, k["eps"]),
         reference_description=REFERENCE,
         kernel_info=kernel_info,
     )

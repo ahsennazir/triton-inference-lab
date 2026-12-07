@@ -28,11 +28,12 @@ Where:
 
 **Benchmark architecture:** Qwen3
 
-**Input:** hidden states with shape
+**Input:** hidden states, whose shape depends on the inference phase.
 
-$$
-(B,\ S,\ H)
-$$
+| Phase | Shape | Description |
+| --- | --- | --- |
+| Prefill | $(B,\ S,\ H)$ | Whole prompt processed at once: $S$ tokens per sequence |
+| Decode | $(B,\ H)$ | One new token per sequence per step |
 
 Where:
 - $B$: batch size.
@@ -166,7 +167,7 @@ if __name__ == "__main__":
 
 ### RMSNorm status
 
-`kernels/rmsnorm/norm.py` computes `x / sqrt(mean(x²) + eps)` (no mean subtraction, no weight). It is correct only for a **single row handled by a single program** (`row length ≤ BLOCK_SIZE`, one row): each program reduces its own block but divides by the total element count, and rows are not distinguished. `check_supported()` rejects other inputs rather than returning wrong results. A row-wise kernel is the natural next experiment.
+`kernels/rmsnorm/norm.py` computes `γ ⊙ x / sqrt(mean(x²) + eps)` over the last dimension, with no mean subtraction. It launches one program per row, so it covers decode `(B, H)` and prefill `(B, S, H)` alike as `B·S` rows of length `H`. γ has shape `(H,)`, uses the input dtype and is initialised to ones. Each row must fit in one block (`H ≤ block_size`); `check_supported()` rejects anything else.
 
 ## Kernels
 
