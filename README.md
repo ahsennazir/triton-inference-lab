@@ -28,16 +28,23 @@ Where:
 
 **Benchmark architecture:** Qwen3
 
-**Input:** hidden states with shape
+**Input:** hidden states, whose shape depends on the inference phase.
 
-$$
-(B,\ S,\ H)
-$$
+| Phase | Shape | Description |
+| --- | --- | --- |
+| Prefill | $(B,\ S,\ H)$ | Whole prompt processed at once: $S$ tokens per sequence |
+| Decode | $(B,\ H)$ | One new token per sequence per step |
 
 Where:
 - $B$: batch size.
 - $S$: sequence length.
 - $H$: hidden dimension.
+
+<p align="center">
+  <img src="docs/rmsnorm_profile.png" alt="NVIDIA Nsight Systems profile of the RMSNorm workload" width="100%">
+  <br>
+  <em>NVIDIA Nsight Systems profile report for workload measurement with our custom Triton kernel</em>
+</p>
 
 ---
 
