@@ -40,6 +40,12 @@ Where:
 - $S$: sequence length.
 - $H$: hidden dimension.
 
+<p align="center">
+  <img src="docs/rmsnorm_profile.png" alt="NVIDIA Nsight Systems profile of the RMSNorm workload" width="100%">
+  <br>
+  <em>NVIDIA Nsight Systems profile report for workload measurement with our custom Triton kernel</em>
+</p>
+
 ---
 
 ## Design
