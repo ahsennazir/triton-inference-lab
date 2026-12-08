@@ -11,7 +11,7 @@ import torch
 from framework.config import SHARED, resolve_dtype
 from framework.runner import Workload, main
 from kernels.rmsnorm.config import CONFIG
-from kernels.rmsnorm.norm import REFERENCE, check_supported, rmsnorm_reference, run_rmsnorm
+from kernels.rmsnorm.norm import REFERENCE, check_supported, rmsnorm_pytorch, rmsnorm_reference, run_rmsnorm
 
 
 def build(config: dict) -> Workload:
@@ -41,6 +41,7 @@ def build(config: dict) -> Workload:
         reference=lambda: rmsnorm_reference(x, weight, k["eps"]),
         reference_description=REFERENCE,
         kernel_info=kernel_info,
+        baseline=lambda: rmsnorm_pytorch(x, weight, k["eps"]),
     )
 
 

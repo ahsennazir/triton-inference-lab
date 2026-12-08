@@ -29,7 +29,7 @@ python -m kernels.rmsnorm.run --no-profile  # without Nsight Systems
 1. Validate `CONFIG`, seed RNGs from `SHARED`, build inputs.
 2. **Correctness**: one launch compared with the kernel's reference. On failure the result is recorded and the run stops before benchmarking (exit code 1).
 3. **Benchmark**: un-timed warm-up (JIT compilation happens here), then timed iterations with no profiler attached.
-4. **Profiling** (if enabled): the module is re-launched under `nsys profile` in a child process that only runs the workload inside NVTX ranges.
+4. **Profiling** (if enabled): the module is re-launched under `nsys profile` in a child process that only runs the workload inside NVTX ranges: `<name>:triton_warmup` / `<name>:triton_measured_workload` (green) for the kernel, then, if the workload defines a `baseline`, `<name>:pytorch_warmup` / `<name>:pytorch_measured_workload` (red) with the same iteration counts.
 5. `metadata.json` is written (also on errors, with the traceback) and a summary is printed.
 
 ## Configuration
@@ -96,6 +96,7 @@ def build(config) -> Workload:
         reference=lambda: ...,      # trusted result
         reference_description="...",
         kernel_info=None,           # optional: compiled-kernel facts
+        baseline=None,              # optional: equivalent PyTorch op, profiled under pytorch_* NVTX ranges
     )
 
 if __name__ == "__main__":

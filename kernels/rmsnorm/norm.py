@@ -12,8 +12,9 @@ def rmsnorm_kernel(N, Y, W, H, BLOCK_SIZE: tl.constexpr, eps: tl.constexpr):
     mask = cols < H
     offsets = row * H + cols
 
-    N_values = tl.load(N + offsets, mask=mask, other=0.0)
-    weight = tl.load(W + cols, mask=mask, other=0.0)  # float32, shape (H,)
+    # Compute in float32 throughout; the store casts back to Y's dtype.
+    N_values = tl.load(N + offsets, mask=mask, other=0.0).to(tl.float32)
+    weight = tl.load(W + cols, mask=mask, other=0.0).to(tl.float32)  # shape (H,)
 
     # Squares
     squares = N_values*N_values
@@ -26,7 +27,7 @@ def rmsnorm_kernel(N, Y, W, H, BLOCK_SIZE: tl.constexpr, eps: tl.constexpr):
     # Under root
     sqrt = tl.sqrt(avg + eps)
 
-    # Divide each, scale by weight (stored in Y's dtype)
+    # Divide each, scale by weight (cast to Y's dtype on store)
     tl.store(Y + offsets, weight*(N_values/(sqrt)), mask=mask)
 
 
@@ -54,11 +55,16 @@ def check_supported(input_: torch.Tensor, weight: torch.Tensor, block_size: int)
 
 
 REFERENCE = (
-    "x32 = x.float(); weight.float() * x32 / torch.sqrt(x32.pow(2).mean(dim=-1, keepdim=True) + eps)  "
+    "torch.nn.functional.rms_norm(x.float(), (H,), weight.float(), eps)  "
     "[PyTorch, float32; weight of shape (H,); not cast back to input dtype]"
 )
 
 
 def rmsnorm_reference(input_: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
-    x = input_.float()
-    return weight.float() * x / torch.sqrt(x.pow(2).mean(dim=-1, keepdim=True) + eps)
+    H = input_.shape[-1]
+    return torch.nn.functional.rms_norm(input_.float(), (H,), weight.float(), eps)
+
+
+def rmsnorm_pytorch(input_: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
+    """PyTorch baseline in the input dtype, for profiling side by side with the Triton kernel."""
+    return torch.nn.functional.rms_norm(input_, (input_.shape[-1],), weight, eps)

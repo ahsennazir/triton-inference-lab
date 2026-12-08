@@ -34,12 +34,15 @@ class Workload:
     reference:  compute the expected output with a trusted implementation.
     reference_description: human-readable statement of the reference, stored in metadata.
     kernel_info: optional; returns compiled-kernel facts (registers, spills, ...).
+    baseline:   optional; the equivalent PyTorch op on the same inputs. Profiled after the kernel with
+                the same warm-up and measurement iterations, under its own NVTX ranges.
     """
 
     run: Callable[[], torch.Tensor]
     reference: Callable[[], torch.Tensor]
     reference_description: str
     kernel_info: Callable[[], dict[str, Any]] | None = None
+    baseline: Callable[[], torch.Tensor] | None = None
 
 
 def seed_everything(seed: int) -> None:
@@ -48,19 +51,30 @@ def seed_everything(seed: int) -> None:
     torch.cuda.manual_seed_all(seed)
 
 
-def _profile_child(name: str, workload: Workload) -> int:
-    """Runs under nsys: compile + warm up, then the annotated workload. No timing here."""
+def _annotated_iterations(label: str, fn: Callable[[], torch.Tensor], color: str) -> None:
+    """Warm up, then run the measured iterations, each phase under an NVTX range."""
     import nvtx
 
     bench = SHARED["benchmark"]
-    with nvtx.annotate(f"{name}:warmup", color="green"):
+    with nvtx.annotate(f"{label}_warmup", color=color):
         for _ in range(bench["warmup_iterations"]):
-            workload.run()
+            fn()
         torch.cuda.synchronize()
-    with nvtx.annotate(f"{name}:measured_workload", color="blue"):
+    with nvtx.annotate(f"{label}_measured_workload", color=color):
         for _ in range(bench["measurement_iterations"]):
-            workload.run()
+            fn()
         torch.cuda.synchronize()
+
+
+def _profile_child(name: str, workload: Workload) -> int:
+    """Runs under nsys: compile + warm up, then the annotated workload. No timing here.
+
+    NVTX ranges: ``<name>:triton_{warmup,measured_workload}`` for the kernel and, if the workload
+    has a baseline, ``<name>:pytorch_{warmup,measured_workload}`` for PyTorch.
+    """
+    _annotated_iterations(f"{name}:triton", workload.run, color="green")
+    if workload.baseline is not None:
+        _annotated_iterations(f"{name}:pytorch", workload.baseline, color="red")
     return 0
 
 

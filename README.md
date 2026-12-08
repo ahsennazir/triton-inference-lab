@@ -36,7 +36,7 @@ Where:
 | --- | --- |
 | Reference architecture | Qwen3 |
 | Hidden dimension ($H$) | 1024 |
-| Precision | BF16 for inputs, weights and all kernel computation |
+| Precision | FP32 for inputs, weights, outputs and all kernel computation |
 | Normalisation axis | Last dimension ($H$) |
 | $\varepsilon$ | $10^{-6}$ |
 
@@ -75,7 +75,7 @@ python -m kernels.rmsnorm.run         # correctness → benchmark → Nsight Sys
 
 Requires Python 3.10+ and a CUDA-capable GPU. Add `--no-profile` to skip Nsight Systems.
 
-Each run validates the kernel against a PyTorch reference, measures kernel-only and end-to-end latency without a profiler attached, profiles separately under Nsight Systems, and writes a `metadata.json` (git commit, configuration hash, environment, results) to `artifacts/<kernel>/<commit>_<config_hash>/`. See [Experiment framework](docs/framework.md).
+Each run validates the kernel against a PyTorch reference (`torch.nn.functional.rms_norm` in FP32), measures kernel-only and end-to-end latency without a profiler attached, profiles separately under Nsight Systems, and writes a `metadata.json` (git commit, configuration hash, environment, results) to `artifacts/<kernel>/<commit>_<config_hash>/`. The profile also runs PyTorch's own `rms_norm` on the same inputs and iteration counts, so both appear side by side in the timeline under the NVTX ranges `triton_measured_workload` (green) and `pytorch_measured_workload` (red). See [Experiment framework](docs/framework.md).
 
 ## Repository layout
 
