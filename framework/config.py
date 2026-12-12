@@ -46,6 +46,21 @@ SHARED: dict[str, Any] = {
     },
 }
 
+# Implementations compared in every experiment, in profiling order. Presentation only (NVTX
+# ranges, plots), so it is kept out of SHARED: changing a label or colour must not change the
+# config hash. Keys are the NVTX range prefixes: ``<name>:<key>_{warmup,measured_workload}``.
+IMPLEMENTATIONS: dict[str, dict[str, str]] = {
+    "torch_native": {"label": "Torch Native", "color": "#3B82F6", "role": "built-in optimized operator"},
+    "torch_eager": {"label": "Torch Eager", "color": "#64748B", "role": "reference implementation"},
+    "triton": {"label": "Triton Ours", "color": "#16A34A", "role": "our custom implementation"},
+}
+
+
+def nvtx_color(key: str) -> int:
+    """IMPLEMENTATIONS colour as the 0xRRGGBB int nvtx accepts (hex strings need matplotlib)."""
+    return int(IMPLEMENTATIONS[key]["color"].lstrip("#"), 16)
+
+
 REQUIRED_KERNEL_KEYS = ("input_shape", "dtype")
 
 _DTYPES: dict[str, torch.dtype] = {

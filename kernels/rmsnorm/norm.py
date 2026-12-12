@@ -65,6 +65,16 @@ def rmsnorm_reference(input_: torch.Tensor, weight: torch.Tensor, eps: float) ->
     return torch.nn.functional.rms_norm(input_.float(), (H,), weight.float(), eps)
 
 
-def rmsnorm_pytorch(input_: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
-    """PyTorch baseline in the input dtype, for profiling side by side with the Triton kernel."""
+def rmsnorm_torch_native(input_: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
+    """Torch Native: PyTorch's built-in rms_norm in the input dtype."""
     return torch.nn.functional.rms_norm(input_, (input_.shape[-1],), weight, eps)
+
+
+def rmsnorm_torch_eager(input_: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
+    """Torch Eager: RMSNorm written out in eager PyTorch ops, as in Hugging Face's LlamaRMSNorm.
+
+    Computes in float32 and casts back to the input dtype before scaling; one kernel per op.
+    """
+    x = input_.float()
+    x = x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + eps)
+    return weight * x.to(input_.dtype)
