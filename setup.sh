@@ -1,2 +1,2 @@
 pip install .
-sh nsys.sh
+bash nsys.sh
