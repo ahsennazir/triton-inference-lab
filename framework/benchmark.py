@@ -1,7 +1,7 @@
 """Benchmark engine: per-invocation latency of one implementation, measured without a profiler attached.
 
 Every sample is one independent, complete invocation of ``fn``: the device is idle before it
-starts and ``fn`` has fully finished before the next one is enqueued. Two measurements are
+starts and ``fn`` has fully finished before the next one is enqueued. Three measurements are
 reported per implementation and must not be confused:
 
 * ``gpu``        GPU execution time of one invocation: a CUDA event recorded on the current
@@ -17,6 +17,13 @@ reported per implementation and must not be confused:
                  back-to-back. A sample whose start event had already completed by the time
                  the end event was enqueued (the spin was too short) is counted in
                  ``host_bound_samples``; it may include launch gaps.
+* ``gpu_with_launch_gaps``
+                 The same CUDA-event pair, but **without** the spin kernel: the invocation runs
+                 as it would in real use, starting from an idle GPU. The interval therefore also
+                 contains the time the GPU waits for the host: launching the first kernel after
+                 the start event and, for multi-kernel implementations (PyTorch), launching each
+                 following kernel. It does not penalise single-kernel implementations relative
+                 to the real cost of multi-kernel ones. Not inflated by a profiler.
 * ``end_to_end`` Host wall-clock time of one call followed by ``torch.cuda.synchronize()``:
                  Python wrapper + launcher(s) + GPU execution + synchronisation.
 
@@ -61,7 +68,12 @@ def summarize(samples_us: list[float]) -> dict[str, Any]:
     }
 
 
-def effective_bandwidth(bytes_transferred: int, median_us: float, assumption: str | None = None) -> dict[str, Any]:
+def effective_bandwidth(
+    bytes_transferred: int,
+    median_us: float,
+    assumption: str | None = None,
+    time_basis: str = "median GPU time (cuda_events_per_invocation)",
+) -> dict[str, Any]:
     """Estimated Effective Bandwidth (GB/s): logical bytes / median GPU execution time.
 
     ``bytes_transferred`` is the workload's *logical* memory traffic (each tensor counted once),
@@ -76,7 +88,7 @@ def effective_bandwidth(bytes_transferred: int, median_us: float, assumption: st
         "unit": "GB/s",
         "value": bytes_transferred / (median_ms * 1e6),
         "bytes_transferred": bytes_transferred,
-        "time_basis": "median GPU time (cuda_events_per_invocation)",
+        "time_basis": time_basis,
         "median_ms": median_ms,
         "formula": "bytes_transferred / (median_ms * 1e6)",
         "assumption": assumption,
@@ -85,17 +97,23 @@ def effective_bandwidth(bytes_transferred: int, median_us: float, assumption: st
 
 
 def _gpu_time(fn: Callable[[], Any], iterations: int, sleep_cycles: int) -> tuple[list[float], int]:
-    """One CUDA-event pair per invocation; returns (samples in us, host-bound sample count)."""
+    """One CUDA-event pair per invocation; returns (samples in us, host-bound sample count).
+
+    ``sleep_cycles > 0`` enqueues a spin kernel first, hiding host launch latency (``gpu``);
+    ``sleep_cycles == 0`` starts from an idle GPU, so launch gaps are included
+    (``gpu_with_launch_gaps``) and the host-bound count is not meaningful (always 0).
+    """
     samples, host_bound = [], 0
     start = torch.cuda.Event(enable_timing=True)
     end = torch.cuda.Event(enable_timing=True)
     for _ in range(iterations):
         torch.cuda.synchronize()        # previous invocation fully retired; device idle
-        torch.cuda._sleep(sleep_cycles)  # keep the GPU busy while the invocation is enqueued
+        if sleep_cycles:
+            torch.cuda._sleep(sleep_cycles)  # keep the GPU busy while the invocation is enqueued
         start.record()
         fn()
         end.record()
-        if start.query():               # GPU reached `start` before the host finished enqueueing
+        if sleep_cycles and start.query():  # GPU reached `start` before the host finished enqueueing
             host_bound += 1
         end.synchronize()
         samples.append(start.elapsed_time(end) * 1e3)
@@ -140,6 +158,7 @@ def run_benchmark(
     torch.cuda.synchronize()
 
     gpu_samples, host_bound = _gpu_time(fn, measurement_iterations, sleep_cycles)
+    gaps_samples, _ = _gpu_time(fn, measurement_iterations, 0)
     end_to_end_samples = _end_to_end_time(fn, measurement_iterations)
 
     return {
@@ -155,6 +174,14 @@ def run_benchmark(
             "host_bound_samples": host_bound,
             **summarize(gpu_samples),
             "samples_us": gpu_samples,
+        },
+        "gpu_with_launch_gaps": {
+            "method": "cuda_events_per_invocation_no_spin",
+            "description": "CUDA events around one complete invocation started from an idle GPU (no "
+            "spin kernel): includes the GPU waiting for the host to launch each kernel, as in "
+            "real use; device synchronised between invocations",
+            **summarize(gaps_samples),
+            "samples_us": gaps_samples,
         },
         "end_to_end": {
             "method": "host_wall_clock",

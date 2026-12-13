@@ -41,6 +41,7 @@ For each experiment, we should measure:
 > | Timing | Source | What it measures |
 > | --- | --- | --- |
 > | **CUDA-event GPU time** | Benchmark, no profiler | GPU time of one complete invocation, kernels back-to-back. Includes a fixed ~1.2 µs cost of the CUDA event pair itself (measured with no work between the events), which matters for very short kernels. Used for latency, speedup and effective bandwidth. |
+> | **CUDA-event GPU time with launch gaps** | Benchmark, no profiler | The same events without the spin kernel: one invocation started from an idle GPU, including every wait for the host to launch a kernel. Does not hide the launch cost of multi-kernel implementations; dominated by host dispatch when kernels are short. Reported with its own effective bandwidth. |
 > | **NVTX CPU time** | Nsight Systems profile | Host time of one complete call under the profiler (dispatch, traced launches, GPU execution, sync). Shows host-side cost, e.g. why Torch Eager is slower than Torch Native on the CPU while both run the same GPU kernels. |
 > | **NVTX GPU projection** | Nsight Systems profile (CUDA HW row) | First kernel start to last kernel end of one invocation. For a multi-kernel implementation it includes the GPU idling while the (traced) host launches the next kernel. |
 > | **GPU kernel time** | Nsight Systems profile | Sum of the kernel durations of one invocation: pure GPU execution. |

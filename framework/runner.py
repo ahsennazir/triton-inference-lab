@@ -111,17 +111,18 @@ def _print_summary(meta: dict[str, Any], path: str) -> None:
               f"max_rel={corr['max_rel_error']:.3e}  (atol={corr['tolerance']['atol']}, rtol={corr['tolerance']['rtol']})")
     nvtx = prof.get("nvtx_invocations") or {}
     for impl, res in bench.get("implementations", {}).items():
-        rows = [("gpu", res["gpu"]), ("end_to_end", res["end_to_end"])]
+        rows = [("gpu", res["gpu"]), ("gpu+gaps", res["gpu_with_launch_gaps"]), ("end_to_end", res["end_to_end"])]
         for key, short in (("cpu", "nvtx_cpu"), ("gpu_projection", "nvtx_gpu"), ("gpu_kernel_time", "kernels")):
             if isinstance(nvtx.get(impl), dict) and key in nvtx[impl]:
                 rows.append((short, nvtx[impl][key]))
         for key, b in rows:
             print(f"   {impl:<12} {key:<10} mean {b['mean']:8.3f} us  std {b['std']:7.3f}  "
                   f"median {b['median']:8.3f}  (n={b['samples']}, {b['method']})")
-        if "effective_bandwidth" in res:
-            bw = res["effective_bandwidth"]
-            print(f"   {impl:<12} {'est. eff. bandwidth':<19} {bw['value']:8.2f} GB/s  "
-                  f"({bw['bytes_transferred']} B / median GPU time)")
+        for key, basis in (("effective_bandwidth", "gpu"), ("effective_bandwidth_with_launch_gaps", "gpu+gaps")):
+            if key in res:
+                bw = res[key]
+                print(f"   {impl:<12} {'est. eff. bandwidth':<19} {bw['value']:8.2f} GB/s  "
+                      f"({bw['bytes_transferred']} B / median {basis} time)")
         if res["gpu"]["host_bound_samples"]:
             print(f"   warning  {impl}: {res['gpu']['host_bound_samples']} GPU samples were host-bound; "
                   "increase SHARED['benchmark']['sleep_cycles']")
@@ -226,6 +227,11 @@ def main(
                 for res in meta["benchmark"]["implementations"].values():
                     res["effective_bandwidth"] = effective_bandwidth(
                         workload.bytes_transferred, res["gpu"]["median"], workload.bytes_assumption
+                    )
+                    res["effective_bandwidth_with_launch_gaps"] = effective_bandwidth(
+                        workload.bytes_transferred, res["gpu_with_launch_gaps"]["median"],
+                        workload.bytes_assumption,
+                        time_basis="median GPU time with launch gaps (cuda_events_per_invocation_no_spin)",
                     )
             prof_cfg = SHARED["profiling"]
             if prof_cfg["enabled"] and not args.no_profile:
