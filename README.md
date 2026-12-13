@@ -24,40 +24,89 @@ Where:
 - $\varepsilon$: numerical stability constant.
 - $\gamma$: learnable scaling vector, with one parameter per hidden dimension.
 
-#### Current benchmark results: RMSNorm forward, FP32, decode shape $(B, H) = (64, 1024)$
+#### Benchmark results
 
-Commit `ab33bfef7278` · NVIDIA RTX 2000 Ada (sm_89) · PyTorch 2.8.0+cu128 · Triton 3.4.0 · 20 warm-up calls, then 100 independent invocations per implementation, warm L2. Values are **median (± standard deviation)** over the 100 invocations. Estimated Effective Bandwidth assumes logical traffic of one read of $x$, one read of $\gamma$ and one write of $y$ (528,384 B per invocation) and is not measured DRAM bandwidth ([methodology](docs/benchmark.md)).
+**Fused Triton RMSNorm: 1.96× faster end to end and 6.3× faster on the GPU than PyTorch.**
+<sub>FP32 · input $(64, 1024)$ · RTX 2000 Ada · median of 100 invocations · commit `ab33bfef7278`</sub>
 
-**Overall execution per invocation: CPU dispatch + kernel launches + GPU execution + idle gaps** (no profiler attached)
-
-| Implementation | Kernels launched | End-to-end, host wall-clock incl. sync (µs) | GPU time incl. launch gaps, CUDA events (µs) | Est. Effective Bandwidth (GB/s) |
+| Implementation | Kernels | Latency (µs) | GPU kernel time (µs) | Speedup |
 | --- | :-: | --: | --: | --: |
-| Torch Native (`F.rms_norm`) | 6 | 49.71 (±3.33) | 58.22 (±3.15) | 9.08 |
-| Torch Eager (eager PyTorch ops) | 6 | 55.59 (±3.15) | 62.98 (±3.38) | 8.39 |
-| **Triton (ours)** | **1** | **25.33 (±2.03)** | **30.61 (±2.28)** | **17.26** |
+| Torch Native (`F.rms_norm`) | 6 | 49.7 ± 3.3 | 11.10 | 1.00× |
+| Torch Eager | 6 | 55.6 ± 3.2 | 11.14 | 0.89× |
+| **Triton (ours)** | **1** | **25.3 ± 2.0** | **1.76** | **1.96×** |
 
-**GPU-side kernel execution: excludes CPU dispatch, kernel launches and idle time between kernels** (per-kernel GPU timestamps from Nsight Systems)
+*Latency*: one complete call as the user sees it (CPU dispatch + launches + GPU + sync). *GPU kernel time*: time the GPU spends executing kernels only. *Speedup*: by latency, vs Torch Native.
 
-| Implementation | Batch size $B$ | Hidden dim $H$ | Kernels | Kernel (launch order) | GPU execution time (µs) | Est. Effective Bandwidth (GB/s) |
-| --- | :-: | :-: | :-: | --- | --: | --: |
-| Torch Native | 64 | 1024 | 6 | 1. `vectorized_elementwise_kernel` (pow, $x^2$) | 1.408 (±0.016) | |
-| | | | | 2. `reduce_kernel` (mean) | 3.296 (±0.021) | |
-| | | | | 3. `vectorized_elementwise_kernel` (add, $+\varepsilon$) | 1.088 (±0.012) | |
-| | | | | 4. `vectorized_elementwise_kernel` (rsqrt) | 1.184 (±0.016) | |
-| | | | | 5. `elementwise_kernel` (mul, $x \cdot r$) | 2.016 (±0.016) | |
-| | | | | 6. `elementwise_kernel` (mul, $\cdot\,\gamma$) | 2.112 (±0.016) | |
-| | | | | **Total, GPU-side** | **11.104 (±0.037)** | **47.59** |
-| Torch Eager | 64 | 1024 | 6 | 1. `vectorized_elementwise_kernel` (pow, $x^2$) | 1.408 (±0.018) | |
-| | | | | 2. `reduce_kernel` (mean) | 3.296 (±0.027) | |
-| | | | | 3. `vectorized_elementwise_kernel` (add, $+\varepsilon$) | 1.088 (±0.012) | |
-| | | | | 4. `vectorized_elementwise_kernel` (rsqrt) | 1.216 (±0.013) | |
-| | | | | 5. `elementwise_kernel` (mul, $x \cdot r$) | 2.016 (±0.015) | |
-| | | | | 6. `elementwise_kernel` (mul, $\cdot\,\gamma$) | 2.112 (±0.015) | |
-| | | | | **Total, GPU-side** | **11.136 (±0.048)** | **47.45** |
-| **Triton (ours)** | 64 | 1024 | **1** | 1. `rmsnorm_kernel` (fused) | 1.760 (±0.019) | |
-| | | | | **Total, GPU-side** | **1.760 (±0.019)** | **300.22** |
+PyTorch runs RMSNorm as six separate kernels; at this size each one finishes before the CPU can launch the next, so launch overhead dominates. Fusing them into one kernel removes five launches and five round trips through memory.
 
-At this decode shape, every kernel finishes faster than the host can launch the next one, so overall time is dominated by CPU dispatch. Fusing RMSNorm into one kernel removes five launches: Triton is 1.96× (vs Native) and 2.19× (vs Eager) faster end to end, and 6.3× faster in GPU-side kernel execution. Per-invocation kernel tables are written to `artifacts/rmsnorm/<run>/kernels_<impl>.csv` on every profiled run.
+<details>
+<summary><b>Per-kernel breakdown</b> (GPU-side, from Nsight Systems)</summary>
+
+<br>
+
+Kernel execution only: no CPU dispatch, launch latency or idle time between kernels. Torch Native and Torch Eager launch the same six kernels; Torch Native is shown.
+
+| # | Kernel | Computes | Time (µs) |
+| :-: | --- | --- | --: |
+| 1 | `vectorized_elementwise_kernel` | $x^2$ | 1.408 ± 0.016 |
+| 2 | `reduce_kernel` | $\operatorname{mean}(x^2)$ | 3.296 ± 0.021 |
+| 3 | `vectorized_elementwise_kernel` | $+\,\varepsilon$ | 1.088 ± 0.012 |
+| 4 | `vectorized_elementwise_kernel` | $r = \operatorname{rsqrt}(\cdot)$ | 1.184 ± 0.016 |
+| 5 | `elementwise_kernel` | $x \cdot r$ | 2.016 ± 0.016 |
+| 6 | `elementwise_kernel` | $\cdot\,\gamma$ | 2.112 ± 0.016 |
+| | **Torch total** | | **11.104 ± 0.037** |
+| 1 | `rmsnorm_kernel` | **Triton, all of the above, fused** | **1.760 ± 0.019** |
+
+</details>
+
+<details>
+<summary><b>Full measurements and bandwidth</b></summary>
+
+<br>
+
+Median ± standard deviation over 100 invocations (µs).
+
+**Estimated Effective Bandwidth.** Logical bytes moved by one invocation, divided by its median time. Each tensor is counted once: read $x$, read $\gamma$, write $y$. Intermediate tensors are not counted, and this is not measured DRAM bandwidth.
+
+$$
+\text{bytes} = \underbrace{2 \cdot B \cdot H \cdot s}_{\text{read } x,\ \text{write } y} + \underbrace{H \cdot s}_{\text{read } \gamma} = 2 \cdot 64 \cdot 1024 \cdot 4 + 1024 \cdot 4 = 528{,}384\ \text{B}
+$$
+
+$$
+\text{BW}\ [\text{GB/s}] = \frac{\text{bytes}}{t_{\text{median}}\ [\text{ms}] \cdot 10^{6}}
+\qquad \text{e.g. Triton, kernels only: } \frac{528{,}384}{0.001760 \cdot 10^{6}} = 300.2\ \text{GB/s}
+$$
+
+with $s = 4$ bytes per FP32 element. The same bytes are used for every implementation, so bandwidth ratios equal latency ratios.
+
+
+| Implementation | Latency | GPU incl. launch gaps | GPU kernel time | Bandwidth, end to end | Bandwidth, kernels only |
+| --- | --: | --: | --: | --: | --: |
+| Torch Native | 49.71 ± 3.33 | 58.22 ± 3.15 | 11.104 ± 0.037 | 9.1 GB/s | 47.6 GB/s |
+| Torch Eager | 55.59 ± 3.15 | 62.98 ± 3.38 | 11.136 ± 0.048 | 8.4 GB/s | 47.4 GB/s |
+| **Triton (ours)** | **25.33 ± 2.03** | **30.61 ± 2.28** | **1.760 ± 0.019** | **17.3 GB/s** | **300.2 GB/s** |
+
+*GPU incl. launch gaps* is CUDA-event time from an idle GPU, including waits for every kernel launch; it can exceed *Latency* because it also spans recording the end event.
+
+</details>
+
+<details>
+<summary><b>Setup and methodology</b></summary>
+
+<br>
+
+| | |
+| --- | --- |
+| Hardware | NVIDIA RTX 2000 Ada Generation (sm_89, 16 GB) |
+| Software | PyTorch 2.8.0+cu128 · Triton 3.4.0 |
+| Workload | RMSNorm forward, FP32, input $(B, H) = (64, 1024)$, $\varepsilon = 10^{-6}$ |
+| Protocol | 20 warm-up calls, then 100 independent invocations per implementation, synchronised between calls, warm L2 |
+| Timing | Latency: host wall-clock · GPU: CUDA events, no profiler · Per-kernel: Nsight Systems timestamps |
+| Reproduce | `python -m kernels.rmsnorm.run` → `artifacts/rmsnorm/<commit>_<config>/` (`metadata.json`, `kernels_<impl>.csv`) |
+
+Full methodology: [docs/benchmark.md](docs/benchmark.md).
+
+</details>
 
 <p align="center">
   <img src="docs/rmsnorm_profile.png" alt="NVIDIA Nsight Systems profile of the RMSNorm workload" width="100%">
