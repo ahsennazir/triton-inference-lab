@@ -28,8 +28,8 @@ python -m kernels.rmsnorm.run --no-profile  # without Nsight Systems
 
 1. Validate `CONFIG`, seed RNGs from `SHARED`, build inputs.
 2. **Correctness**: one launch compared with the kernel's reference. On failure the result is recorded and the run stops before benchmarking (exit code 1).
-3. **Benchmark**: un-timed warm-up (JIT compilation happens here), then timed iterations with no profiler attached.
-4. **Profiling** (if enabled): the module is re-launched under `nsys profile` in a child process that only runs the workload inside NVTX ranges: `<name>:triton_warmup` / `<name>:triton_measured_workload` (green) for the kernel, then, if the workload defines a `baseline`, `<name>:pytorch_warmup` / `<name>:pytorch_measured_workload` (red) with the same iteration counts.
+3. **Benchmark**: the Triton kernel and, if the workload defines a `baseline`, the PyTorch op go through the identical procedure on the same inputs, with no profiler attached: un-timed warm-up (JIT compilation happens here), then `measurement_iterations` independent, complete invocations, each timed on its own (see below). Mean, standard deviation and median are reported per implementation.
+4. **Profiling** (if enabled): the module is re-launched under `nsys profile` in a child process. For each implementation it warms up under `<name>:<impl>_warmup`, then runs **one** invocation, isolated by device synchronisation on both sides, under `<name>:<impl>_single_invocation` (`triton` green, `pytorch` red). Use it to see which kernels one invocation launches and in what order.
 5. `metadata.json` is written (also on errors, with the traceback) and a summary is printed.
 
 ## Configuration
@@ -51,8 +51,8 @@ CONFIG = {
 | Key | Meaning |
 | --- | --- |
 | `device`, `seed` | Target device and RNG seed |
-| `benchmark.warmup_iterations`, `measurement_iterations` | Un-timed and timed iterations |
-| `benchmark.calls_per_sample` | Launches per CUDA-graph replay for kernel-only timing |
+| `benchmark.warmup_iterations`, `measurement_iterations` | Un-timed warm-up calls; timed independent invocations per implementation |
+| `benchmark.sleep_cycles` | Length of the spin kernel enqueued before each timed invocation to keep host launch latency out of the GPU time |
 | `profiling.enabled`, `trace`, `cuda_memory_usage`, `gpu_metrics` | nsys options; `gpu_metrics` stays off on hosts without hardware-counter permissions (e.g. RunPod) |
 | `tolerances.<dtype>` | Default `atol` / `rtol` per dtype. A kernel may override them with a `"tolerances"` key; an undeclared dtype is an error. |
 
@@ -71,9 +71,9 @@ Each run writes to `artifacts/<kernel>/<commit>_<config_hash>/`:
 | | Benchmark | Profiler |
 | --- | --- | --- |
 | Collected | Main process, never under a profiler (the framework refuses if nsys is detected, unless `--benchmark-under-profiler`) | Separate child process under `nsys profile` |
-| Kernel time | CUDA events around a CUDA-graph replay of `calls_per_sample` back-to-back launches, divided by `calls_per_sample`; excludes host launch overhead | — |
+| GPU time | One CUDA-event pair per invocation: device synchronised, spin kernel (`torch.cuda._sleep`) enqueued, start event, the complete invocation, end event, wait for the end event. Every kernel the invocation launches on the stream lies between the events (all of PyTorch's internal kernels; Triton's whole kernel). Because the GPU is still spinning while the host enqueues, launch latency is excluded. Samples where the spin was too short are counted in `host_bound_samples`. | — |
 | End-to-end time | Host wall-clock of one call + `torch.cuda.synchronize()` | — |
-| Output | median, mean, std, min, max (µs), warm caches | `nsys stats` tables: kernels, NVTX ranges, CUDA API, memory ops |
+| Output | mean, std, median, min, max (µs) and the raw per-invocation samples, per implementation, warm caches | One isolated invocation per implementation; `nsys stats` tables: kernels, NVTX ranges, CUDA API, memory ops |
 | Use for | Reported latency | Explaining behaviour; **not** a source of latency results |
 
 ## Adding a kernel
@@ -96,7 +96,7 @@ def build(config) -> Workload:
         reference=lambda: ...,      # trusted result
         reference_description="...",
         kernel_info=None,           # optional: compiled-kernel facts
-        baseline=None,              # optional: equivalent PyTorch op, profiled under pytorch_* NVTX ranges
+        baseline=None,              # optional: equivalent PyTorch op, benchmarked and profiled alongside
     )
 
 if __name__ == "__main__":

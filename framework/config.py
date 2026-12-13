@@ -27,8 +27,10 @@ SHARED: dict[str, Any] = {
     "seed": 42,
     "benchmark": {
         "warmup_iterations": 20,
-        "measurement_iterations": 100,
-        "calls_per_sample": 20,  # launches per CUDA-graph replay for kernel-only timing
+        "measurement_iterations": 100,  # independent invocations timed per implementation
+        # Spin-kernel length enqueued before each timed invocation so host launch latency stays
+        # outside the CUDA-event interval (~0.8 ms at 2.5 GHz; see framework/benchmark.py).
+        "sleep_cycles": 2_000_000,
     },
     "profiling": {
         "enabled": True,
@@ -69,7 +71,7 @@ def validate_config(config: dict[str, Any], shared: dict[str, Any] = SHARED) -> 
     resolve_dtype(config["dtype"])
 
     bench = shared["benchmark"]
-    for key in ("warmup_iterations", "measurement_iterations", "calls_per_sample"):
+    for key in ("warmup_iterations", "measurement_iterations", "sleep_cycles"):
         if not isinstance(bench[key], int) or bench[key] < 1:
             raise ConfigError(f"SHARED['benchmark']['{key}'] must be a positive int")
 

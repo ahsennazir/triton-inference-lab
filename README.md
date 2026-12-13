@@ -75,7 +75,7 @@ python -m kernels.rmsnorm.run         # correctness → benchmark → Nsight Sys
 
 Requires Python 3.10+ and a CUDA-capable GPU. Add `--no-profile` to skip Nsight Systems.
 
-Each run validates the kernel against a PyTorch reference (`torch.nn.functional.rms_norm` in FP32), measures kernel-only and end-to-end latency without a profiler attached, profiles separately under Nsight Systems, and writes a `metadata.json` (git commit, configuration hash, environment, results) to `artifacts/<kernel>/<commit>_<config_hash>/`. The profile also runs PyTorch's own `rms_norm` on the same inputs and iteration counts, so both appear side by side in the timeline under the NVTX ranges `triton_measured_workload` (green) and `pytorch_measured_workload` (red). See [Experiment framework](docs/framework.md).
+Each run validates the kernel against a PyTorch reference (`torch.nn.functional.rms_norm` in FP32), benchmarks the Triton kernel and PyTorch's own `rms_norm` under identical conditions (same inputs, warm-up and 100 independent invocations each, one CUDA-event GPU time per invocation, no profiler attached; mean, std and median reported), profiles one isolated invocation of each separately under Nsight Systems, and writes a `metadata.json` (git commit, configuration hash, environment, results) to `artifacts/<kernel>/<commit>_<config_hash>/`. In the timeline the single invocations appear under the NVTX ranges `triton_single_invocation` (green) and `pytorch_single_invocation` (red). See [Experiment framework](docs/framework.md).
 
 ## Repository layout
 

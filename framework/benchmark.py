@@ -1,17 +1,27 @@
-"""Benchmark engine: steady-state latency of a kernel launch, measured without a profiler attached.
+"""Benchmark engine: per-invocation latency of one implementation, measured without a profiler attached.
 
-Two measurements are reported and must not be confused:
+Every sample is one independent, complete invocation of ``fn``: the device is idle before it
+starts and ``fn`` has fully finished before the next one is enqueued. Two measurements are
+reported per implementation and must not be confused:
 
-* ``kernel``     GPU execution time per launch. ``calls_per_sample`` launches are captured
-                 into a CUDA graph and replayed back-to-back between two CUDA events, so
-                 host-side Python/launch overhead is excluded. Each sample is the replay
-                 time divided by ``calls_per_sample``. If graph capture is not possible the
-                 engine falls back to CUDA events around single launches and records that.
+* ``gpu``        GPU execution time of one invocation: a CUDA event recorded on the current
+                 stream before ``fn()`` and one after, read with ``elapsed_time`` once the end
+                 event has completed. Every kernel ``fn`` launches on that stream (one Triton
+                 kernel, or however many kernels a PyTorch op dispatches internally) lies
+                 between the two events, so all of them are included.
+
+                 Host launch latency is kept out of the interval: before the start event a
+                 ``torch.cuda._sleep`` spin kernel is enqueued, so the GPU is still busy while
+                 the host records the start event, launches ``fn`` and records the end event.
+                 When the spin ends the whole invocation is already queued and runs
+                 back-to-back. A sample whose start event had already completed by the time
+                 the end event was enqueued (the spin was too short) is counted in
+                 ``host_bound_samples``; it may include launch gaps.
 * ``end_to_end`` Host wall-clock time of one call followed by ``torch.cuda.synchronize()``:
-                 Python wrapper + Triton launcher + kernel execution + synchronisation.
+                 Python wrapper + launcher(s) + GPU execution + synchronisation.
 
-Both run after ``warmup_iterations`` un-timed calls, so JIT compilation and autotuning are
-never part of a sample. Caches are warm: inputs stay resident in L2 between iterations.
+Both run after ``warmup_iterations`` un-timed calls, so JIT compilation, autotuning and
+allocator growth are never part of a sample. Caches are warm: inputs stay resident in L2.
 """
 
 from __future__ import annotations
@@ -43,46 +53,37 @@ def summarize(samples_us: list[float]) -> dict[str, Any]:
     return {
         "unit": "us",
         "samples": len(samples_us),
-        "median": statistics.median(samples_us),
         "mean": statistics.fmean(samples_us),
         "std": statistics.stdev(samples_us) if len(samples_us) > 1 else 0.0,
+        "median": statistics.median(samples_us),
         "min": min(samples_us),
         "max": max(samples_us),
     }
 
 
-def _kernel_time_graph(fn: Callable[[], Any], iterations: int, calls_per_sample: int) -> list[float]:
-    graph = torch.cuda.CUDAGraph()
-    with torch.cuda.graph(graph):
-        for _ in range(calls_per_sample):
-            fn()
-    graph.replay()  # first replay uploads the graph; keep it out of the samples
-    torch.cuda.synchronize()
-
-    starts = [torch.cuda.Event(enable_timing=True) for _ in range(iterations)]
-    ends = [torch.cuda.Event(enable_timing=True) for _ in range(iterations)]
-    for start, end in zip(starts, ends):
-        start.record()
-        graph.replay()
-        end.record()
-    torch.cuda.synchronize()
-    return [s.elapsed_time(e) * 1e3 / calls_per_sample for s, e in zip(starts, ends)]
-
-
-def _kernel_time_events(fn: Callable[[], Any], iterations: int) -> list[float]:
-    starts = [torch.cuda.Event(enable_timing=True) for _ in range(iterations)]
-    ends = [torch.cuda.Event(enable_timing=True) for _ in range(iterations)]
-    for start, end in zip(starts, ends):
+def _gpu_time(fn: Callable[[], Any], iterations: int, sleep_cycles: int) -> tuple[list[float], int]:
+    """One CUDA-event pair per invocation; returns (samples in us, host-bound sample count)."""
+    samples, host_bound = [], 0
+    start = torch.cuda.Event(enable_timing=True)
+    end = torch.cuda.Event(enable_timing=True)
+    for _ in range(iterations):
+        torch.cuda.synchronize()        # previous invocation fully retired; device idle
+        torch.cuda._sleep(sleep_cycles)  # keep the GPU busy while the invocation is enqueued
         start.record()
         fn()
         end.record()
+        if start.query():               # GPU reached `start` before the host finished enqueueing
+            host_bound += 1
+        end.synchronize()
+        samples.append(start.elapsed_time(end) * 1e3)
     torch.cuda.synchronize()
-    return [s.elapsed_time(e) * 1e3 for s, e in zip(starts, ends)]
+    return samples, host_bound
 
 
 def _end_to_end_time(fn: Callable[[], Any], iterations: int) -> list[float]:
     samples = []
     for _ in range(iterations):
+        torch.cuda.synchronize()
         t0 = time.perf_counter()
         fn()
         torch.cuda.synchronize()
@@ -95,13 +96,14 @@ def run_benchmark(
     *,
     warmup_iterations: int,
     measurement_iterations: int,
-    calls_per_sample: int = 20,
+    sleep_cycles: int = 2_000_000,
     allow_under_profiler: bool = False,
 ) -> dict[str, Any]:
-    """Warm up ``fn`` then measure kernel-only and end-to-end latency.
+    """Warm up ``fn``, then time ``measurement_iterations`` independent invocations of it.
 
-    ``fn`` must launch the kernel into pre-allocated buffers (no allocation per call),
-    which is also what makes CUDA-graph capture possible.
+    ``fn`` is one complete invocation of the implementation (e.g. a Triton launch into
+    pre-allocated buffers, or a PyTorch op call). Every implementation compared in one
+    experiment goes through this function with the same arguments.
     """
     if under_profiler() and not allow_under_profiler:
         raise ProfilerActiveError(
@@ -114,38 +116,28 @@ def run_benchmark(
         fn()
     torch.cuda.synchronize()
 
-    try:
-        kernel_samples = _kernel_time_graph(fn, measurement_iterations, calls_per_sample)
-        kernel_method = {
-            "method": "cuda_graph_replay",
-            "calls_per_sample": calls_per_sample,
-            "description": "CUDA events around a CUDA-graph replay of back-to-back launches, "
-            "divided by calls_per_sample; excludes host launch overhead",
-        }
-    except Exception as exc:  # graph capture unsupported for this workload
-        torch.cuda.synchronize()
-        kernel_samples = _kernel_time_events(fn, measurement_iterations)
-        kernel_method = {
-            "method": "cuda_events_per_launch",
-            "calls_per_sample": 1,
-            "description": "CUDA events around a single launch; may include launch gaps "
-            "when the kernel is shorter than host launch overhead",
-            "graph_capture_error": repr(exc),
-        }
-
+    gpu_samples, host_bound = _gpu_time(fn, measurement_iterations, sleep_cycles)
     end_to_end_samples = _end_to_end_time(fn, measurement_iterations)
 
     return {
-        "kind": "benchmark",
-        "under_profiler": under_profiler(),
         "warmup_iterations": warmup_iterations,
         "measurement_iterations": measurement_iterations,
         "cache_state": "warm",
-        "kernel": {**kernel_method, **summarize(kernel_samples)},
+        "gpu": {
+            "method": "cuda_events_per_invocation",
+            "description": "CUDA events around one complete invocation (all kernels it launches on "
+            "the stream), enqueued behind a spin kernel so host launch latency is excluded; "
+            "device synchronised between invocations",
+            "sleep_cycles": sleep_cycles,
+            "host_bound_samples": host_bound,
+            **summarize(gpu_samples),
+            "samples_us": gpu_samples,
+        },
         "end_to_end": {
             "method": "host_wall_clock",
             "description": "time.perf_counter around one call + torch.cuda.synchronize(); "
-            "includes Python dispatch, Triton launcher, kernel and sync",
+            "includes Python dispatch, launcher(s), GPU execution and sync",
             **summarize(end_to_end_samples),
+            "samples_us": end_to_end_samples,
         },
     }

@@ -66,5 +66,5 @@ def rmsnorm_reference(input_: torch.Tensor, weight: torch.Tensor, eps: float) ->
 
 
 def rmsnorm_pytorch(input_: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
-    """PyTorch baseline in the input dtype, for profiling side by side with the Triton kernel."""
+    """PyTorch baseline in the input dtype, benchmarked and profiled side by side with the Triton kernel."""
     return torch.nn.functional.rms_norm(input_, (input_.shape[-1],), weight, eps)
