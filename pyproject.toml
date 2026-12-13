@@ -9,6 +9,7 @@ dependencies = [
     "nvtx>=0.2.17",
     "torch",
     "triton",
+    "matplotlib"
 ]
 
 [project.optional-dependencies]

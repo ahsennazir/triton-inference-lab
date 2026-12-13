@@ -23,6 +23,7 @@ from framework import metadata as md
 from framework.benchmark import effective_bandwidth, run_benchmark, under_profiler
 from framework.config import IMPLEMENTATIONS, SHARED, config_hash, nvtx_color, validate_config
 from framework.correctness import compare, tolerance_for
+from framework.plotting import plot_all
 from framework.profiling import run_nsys
 
 
@@ -131,6 +132,8 @@ def _print_summary(meta: dict[str, Any], path: str) -> None:
         for impl, info in (prof.get("kernel_csvs") or {}).items():
             if isinstance(info, dict):
                 print(f"   csv      {impl:<12} {info.get('path') or info.get('error')}")
+    for fig in (meta.get("figures") or {}).values():
+        print(f"   figure   {fig.get('path') or fig.get('error')}")
     if meta.get("error"):
         print(f"   error    {meta['error']['message']}")
     print(f"   metadata {path}\n")
@@ -238,6 +241,7 @@ def main(
                 meta["profiling"] = run_nsys(module, artifact_dir, prof_cfg)
             else:
                 meta["profiling"] = {"status": "disabled"}
+            meta["figures"] = plot_all(meta, artifact_dir)  # never raises: failures are recorded
             meta["status"] = "completed"
     except Exception as exc:
         meta["status"] = "error"

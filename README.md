@@ -27,13 +27,18 @@ Where:
 #### Benchmark results
 
 **Fused Triton RMSNorm: 1.96× faster end to end and 6.3× faster on the GPU than PyTorch.**
-<sub>Measured in FP32 on an RTX 2000 Ada with input shape (64, 1024). Values are medians of 100 invocations at commit <code>ab33bfef7278</code>.</sub>
+
+Measured in FP32 on an RTX 2000 Ada with input shape (64, 1024). Values are medians of 100 invocations at commit `ab33bfef7278`.
 
 | Implementation | Kernels | Latency (µs) | GPU kernel time (µs) | Speedup |
 | --- | :-: | --: | --: | --: |
 | Torch Native (`F.rms_norm`) | 6 | 49.7 ± 3.3 | 11.10 | 1.00× |
 | Torch Eager | 6 | 55.6 ± 3.2 | 11.14 | 0.89× |
 | **Triton (ours)** | **1** | **25.3 ± 2.0** | **1.76** | **1.96×** |
+
+<p align="center">
+  <img src="reports/figures/rmsnorm_benchmark.png" alt="Bar charts of median latency, GPU kernel time and Estimated Effective Bandwidth for Torch Native, Torch Eager and Triton" width="100%">
+</p>
 
 *Latency*: one complete call as the user sees it (CPU dispatch + launches + GPU + sync). *GPU kernel time*: time the GPU spends executing kernels only. *Speedup*: by latency, vs Torch Native.
 

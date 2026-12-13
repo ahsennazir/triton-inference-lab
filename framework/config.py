@@ -54,7 +54,7 @@ SHARED: dict[str, Any] = {
 IMPLEMENTATIONS: dict[str, dict[str, str]] = {
     "torch_native": {"label": "Torch Native", "color": "#3B82F6", "role": "built-in optimized operator"},
     "torch_eager": {"label": "Torch Eager", "color": "#64748B", "role": "reference implementation"},
-    "triton": {"label": "Triton Ours", "color": "#16A34A", "role": "our custom implementation"},
+    "triton": {"label": "Triton Ours", "color": "#166534", "role": "our custom implementation"},
 }
 
 
