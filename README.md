@@ -40,7 +40,11 @@ Measured in FP32 on an RTX 2000 Ada with input shape (64, 1024). Values are medi
   <img src="reports/figures/rmsnorm_benchmark.png" alt="Bar charts of median latency, GPU kernel time and Estimated Effective Bandwidth for Torch Native, Torch Eager and Triton" width="100%">
 </p>
 
-*Latency*: one complete call as the user sees it (CPU dispatch + launches + GPU + sync). *GPU kernel time*: time the GPU spends executing kernels only. *Speedup*: by latency, vs Torch Native.
+*Latency*: one complete call as the user sees it (CPU dispatch + launches + GPU + sync).
+
+*GPU kernel time*: time the GPU spends executing kernels only. 
+
+*Speedup*: by latency, vs Torch Native.
 
 PyTorch runs RMSNorm as six separate kernels; at this size each one finishes before the CPU can launch the next, so launch overhead dominates. Fusing them into one kernel removes five launches and five round trips through memory.
 
