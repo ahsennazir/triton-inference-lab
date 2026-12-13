@@ -21,7 +21,7 @@ import torch
 
 from framework import metadata as md
 from framework.benchmark import run_benchmark, under_profiler
-from framework.config import SHARED, config_hash, validate_config
+from framework.config import IMPLEMENTATIONS, SHARED, config_hash, nvtx_color, validate_config
 from framework.correctness import compare, tolerance_for
 from framework.profiling import run_nsys
 
@@ -35,15 +35,19 @@ class Workload:
     reference:  compute the expected output with a trusted implementation.
     reference_description: human-readable statement of the reference, stored in metadata.
     kernel_info: optional; returns compiled-kernel facts (registers, spills, ...).
-    baseline:   optional; the equivalent PyTorch op on the same inputs. Benchmarked with exactly the
-                same procedure as ``run`` and profiled after it under its own NVTX ranges.
+    torch_native: optional; PyTorch's built-in optimized operator on the same inputs.
+    torch_eager:  optional; the op written out in plain eager PyTorch ops on the same inputs.
+
+    Each implementation present is profiled with the same warm-up and measurement iterations,
+    under its own NVTX ranges and colour (see ``framework.config.IMPLEMENTATIONS``).
     """
 
     run: Callable[[], torch.Tensor]
     reference: Callable[[], torch.Tensor]
     reference_description: str
     kernel_info: Callable[[], dict[str, Any]] | None = None
-    baseline: Callable[[], torch.Tensor] | None = None
+    torch_native: Callable[[], torch.Tensor] | None = None
+    torch_eager: Callable[[], torch.Tensor] | None = None
 
 
 def seed_everything(seed: int) -> None:
@@ -52,15 +56,8 @@ def seed_everything(seed: int) -> None:
     torch.cuda.manual_seed_all(seed)
 
 
-def _implementations(workload: Workload) -> dict[str, Callable[[], torch.Tensor]]:
-    impls = {"triton": workload.run}
-    if workload.baseline is not None:
-        impls["pytorch"] = workload.baseline
-    return impls
-
-
-def _profile_single_invocation(label: str, fn: Callable[[], torch.Tensor], color: str) -> None:
-    """Warm up, then exactly one invocation isolated by device synchronisation on both sides."""
+def _annotated_iterations(label: str, fn: Callable[[], torch.Tensor], color: int) -> None:
+    """Warm up, then run the measured iterations, each phase under an NVTX range."""
     import nvtx
 
     with nvtx.annotate(f"{label}_warmup", color=color):
@@ -73,15 +70,15 @@ def _profile_single_invocation(label: str, fn: Callable[[], torch.Tensor], color
 
 
 def _profile_child(name: str, workload: Workload) -> int:
-    """Runs under nsys: for each implementation, warm up and then one isolated invocation.
+    """Runs under nsys: compile + warm up, then the annotated workload. No timing here.
 
-    No timing is taken here; the profile is for inspecting which kernels one invocation launches
-    and in what order. NVTX ranges: ``<name>:triton_{warmup,single_invocation}`` and, if the
-    workload has a baseline, ``<name>:pytorch_{warmup,single_invocation}``.
+    NVTX ranges: ``<name>:<impl>_{warmup,measured_workload}`` for each implementation the workload
+    provides, in ``IMPLEMENTATIONS`` order: torch_native, torch_eager, triton.
     """
-    colors = {"triton": "green", "pytorch": "red"}
-    for impl, fn in _implementations(workload).items():
-        _profile_single_invocation(f"{name}:{impl}", fn, color=colors[impl])
+    fns = {"torch_native": workload.torch_native, "torch_eager": workload.torch_eager, "triton": workload.run}
+    for key in IMPLEMENTATIONS:
+        if fns[key] is not None:
+            _annotated_iterations(f"{name}:{key}", fns[key], color=nvtx_color(key))
     return 0
 
 

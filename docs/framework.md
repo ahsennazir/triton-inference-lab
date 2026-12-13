@@ -28,8 +28,8 @@ python -m kernels.rmsnorm.run --no-profile  # without Nsight Systems
 
 1. Validate `CONFIG`, seed RNGs from `SHARED`, build inputs.
 2. **Correctness**: one launch compared with the kernel's reference. On failure the result is recorded and the run stops before benchmarking (exit code 1).
-3. **Benchmark**: the Triton kernel and, if the workload defines a `baseline`, the PyTorch op go through the identical procedure on the same inputs, with no profiler attached: un-timed warm-up (JIT compilation happens here), then `measurement_iterations` independent, complete invocations, each timed on its own (see below). Mean, standard deviation and median are reported per implementation.
-4. **Profiling** (if enabled): the module is re-launched under `nsys profile` in a child process. For each implementation it warms up under `<name>:<impl>_warmup`, then runs **one** invocation, isolated by device synchronisation on both sides, under `<name>:<impl>_single_invocation` (`triton` green, `pytorch` red). Use it to see which kernels one invocation launches and in what order.
+3. **Benchmark**: un-timed warm-up (JIT compilation happens here), then timed iterations with no profiler attached.
+4. **Profiling** (if enabled): the module is re-launched under `nsys profile` in a child process that only runs the workload inside NVTX ranges, one pair per implementation the workload provides, in this order and with the same iteration counts: `<name>:torch_native_{warmup,measured_workload}` (Torch Native, blue `#3B82F6`), `<name>:torch_eager_{warmup,measured_workload}` (Torch Eager, slate grey `#64748B`), `<name>:triton_{warmup,measured_workload}` (Triton Ours, green `#16A34A`). Labels and colours are defined once in `IMPLEMENTATIONS` in `framework/config.py`.
 5. `metadata.json` is written (also on errors, with the traceback) and a summary is printed.
 
 ## Configuration
@@ -96,7 +96,8 @@ def build(config) -> Workload:
         reference=lambda: ...,      # trusted result
         reference_description="...",
         kernel_info=None,           # optional: compiled-kernel facts
-        baseline=None,              # optional: equivalent PyTorch op, benchmarked and profiled alongside
+        torch_native=None,          # optional: PyTorch built-in op, profiled under torch_native_* NVTX ranges
+        torch_eager=None,           # optional: op in plain eager PyTorch ops, profiled under torch_eager_* NVTX ranges
     )
 
 if __name__ == "__main__":
