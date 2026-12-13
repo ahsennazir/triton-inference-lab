@@ -27,7 +27,7 @@ Where:
 #### Benchmark results
 
 **Fused Triton RMSNorm: 1.96× faster end to end and 6.3× faster on the GPU than PyTorch.**
-<sub>FP32 · input $(64, 1024)$ · RTX 2000 Ada · median of 100 invocations · commit `ab33bfef7278`</sub>
+<sub>Measured in FP32 on an RTX 2000 Ada with input shape $(64, 1024)$. Values are medians of 100 invocations at commit `ab33bfef7278`.</sub>
 
 | Implementation | Kernels | Latency (µs) | GPU kernel time (µs) | Speedup |
 | --- | :-: | --: | --: | --: |
@@ -68,14 +68,17 @@ Median ± standard deviation over 100 invocations (µs).
 
 **Estimated Effective Bandwidth.** Logical bytes moved by one invocation, divided by its median time. Each tensor is counted once: read $x$, read $\gamma$, write $y$. Intermediate tensors are not counted, and this is not measured DRAM bandwidth.
 
-$$
+```math
 \text{bytes} = \underbrace{2 \cdot B \cdot H \cdot s}_{\text{read } x,\ \text{write } y} + \underbrace{H \cdot s}_{\text{read } \gamma} = 2 \cdot 64 \cdot 1024 \cdot 4 + 1024 \cdot 4 = 528{,}384\ \text{B}
-$$
+```
 
-$$
+```math
 \text{BW}\ [\text{GB/s}] = \frac{\text{bytes}}{t_{\text{median}}\ [\text{ms}] \cdot 10^{6}}
-\qquad \text{e.g. Triton, kernels only: } \frac{528{,}384}{0.001760 \cdot 10^{6}} = 300.2\ \text{GB/s}
-$$
+```
+
+```math
+\text{e.g. Triton, kernels only:}\quad \frac{528{,}384}{0.001760 \cdot 10^{6}} = 300.2\ \text{GB/s}
+```
 
 with $s = 4$ bytes per FP32 element. The same bytes are used for every implementation, so bandwidth ratios equal latency ratios.
 
@@ -98,11 +101,13 @@ with $s = 4$ bytes per FP32 element. The same bytes are used for every implement
 | | |
 | --- | --- |
 | Hardware | NVIDIA RTX 2000 Ada Generation (sm_89, 16 GB) |
-| Software | PyTorch 2.8.0+cu128 · Triton 3.4.0 |
+| Software | PyTorch 2.8.0 (CUDA 12.8), Triton 3.4.0 |
 | Workload | RMSNorm forward, FP32, input $(B, H) = (64, 1024)$, $\varepsilon = 10^{-6}$ |
 | Protocol | 20 warm-up calls, then 100 independent invocations per implementation, synchronised between calls, warm L2 |
-| Timing | Latency: host wall-clock · GPU: CUDA events, no profiler · Per-kernel: Nsight Systems timestamps |
-| Reproduce | `python -m kernels.rmsnorm.run` → `artifacts/rmsnorm/<commit>_<config>/` (`metadata.json`, `kernels_<impl>.csv`) |
+| Latency timing | Host wall-clock around the call and `torch.cuda.synchronize()` |
+| GPU timing | CUDA events, no profiler attached |
+| Per-kernel timing | Kernel timestamps from Nsight Systems |
+| Reproduce | Run `python -m kernels.rmsnorm.run`. Results, including `metadata.json` and `kernels_<impl>.csv`, are written to `artifacts/rmsnorm/<commit>_<config>/`. |
 
 Full methodology: [docs/benchmark.md](docs/benchmark.md).
 
