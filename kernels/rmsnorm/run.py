@@ -50,6 +50,12 @@ def build(config: dict) -> Workload:
         kernel_info=kernel_info,
         torch_native=lambda: rmsnorm_torch_native(x, weight, k["eps"]),
         torch_eager=lambda: rmsnorm_torch_eager(x, weight, k["eps"]),
+        # Logical traffic, identical for every implementation: read x once, read weight once,
+        # write y (same shape/dtype as x) once. Intermediates of multi-kernel implementations
+        # (e.g. Torch Eager's x**2, mean, rsqrt) are deliberately not counted.
+        bytes_transferred=2 * x.numel() * x.element_size() + weight.numel() * weight.element_size(),
+        bytes_assumption="read input x once + read weight once + write output (shape and dtype of x) once; "
+        "intermediate tensors not counted",
     )
 
 

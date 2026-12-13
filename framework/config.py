@@ -50,7 +50,7 @@ SHARED: dict[str, Any] = {
 
 # Implementations compared in every experiment, in profiling order. Presentation only (NVTX
 # ranges, plots), so it is kept out of SHARED: changing a label or colour must not change the
-# config hash. Keys are the NVTX range prefixes: ``<name>:<key>_{warmup,measured_workload}``.
+# config hash. Keys are the NVTX range prefixes: ``<name>:<key>_{warmup,measured_workload,invocation_<i>}``.
 IMPLEMENTATIONS: dict[str, dict[str, str]] = {
     "torch_native": {"label": "Torch Native", "color": "#3B82F6", "role": "built-in optimized operator"},
     "torch_eager": {"label": "Torch Eager", "color": "#64748B", "role": "reference implementation"},

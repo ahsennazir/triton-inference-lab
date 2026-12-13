@@ -3,9 +3,9 @@
 A kernel's ``run.py`` supplies its minimal ``CONFIG`` and a ``build(config) -> Workload`` function,
 then calls ``main(CONFIG, build, module=__spec__.name)``. The workflow is:
 
-    validate config -> build inputs -> correctness -> warm-up + benchmark of the Triton kernel and,
-    if given, the PyTorch baseline (no profiler) -> optional nsys profiling of one isolated
-    invocation of each in a child process -> metadata.json -> summary
+    validate config -> build inputs -> correctness -> warm-up + benchmark of every implementation
+    the workload provides (no profiler) -> optional nsys profiling of the same number of
+    separate, isolated invocations of each in a child process -> metadata.json -> summary
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from typing import Any, Callable
 import torch
 
 from framework import metadata as md
-from framework.benchmark import run_benchmark, under_profiler
+from framework.benchmark import effective_bandwidth, run_benchmark, under_profiler
 from framework.config import IMPLEMENTATIONS, SHARED, config_hash, nvtx_color, validate_config
 from framework.correctness import compare, tolerance_for
 from framework.profiling import run_nsys
@@ -37,9 +37,14 @@ class Workload:
     kernel_info: optional; returns compiled-kernel facts (registers, spills, ...).
     torch_native: optional; PyTorch's built-in optimized operator on the same inputs.
     torch_eager:  optional; the op written out in plain eager PyTorch ops on the same inputs.
+    bytes_transferred: optional; logical bytes one invocation must move (see
+                ``framework.benchmark.effective_bandwidth``). One value for the workload, so the
+                same traffic assumption is applied to every implementation.
+    bytes_assumption: human-readable statement of how ``bytes_transferred`` was counted.
 
-    Each implementation present is profiled with the same warm-up and measurement iterations,
-    under its own NVTX ranges and colour (see ``framework.config.IMPLEMENTATIONS``).
+    Each implementation present is benchmarked with the identical procedure on the same inputs,
+    and profiled (separate, isolated invocations) under its own NVTX ranges and colour
+    (see ``framework.config.IMPLEMENTATIONS``).
     """
 
     run: Callable[[], torch.Tensor]
@@ -48,6 +53,8 @@ class Workload:
     kernel_info: Callable[[], dict[str, Any]] | None = None
     torch_native: Callable[[], torch.Tensor] | None = None
     torch_eager: Callable[[], torch.Tensor] | None = None
+    bytes_transferred: int | None = None
+    bytes_assumption: str | None = None
 
 
 def seed_everything(seed: int) -> None:
@@ -56,29 +63,40 @@ def seed_everything(seed: int) -> None:
     torch.cuda.manual_seed_all(seed)
 
 
-def _annotated_iterations(label: str, fn: Callable[[], torch.Tensor], color: int) -> None:
-    """Warm up, then run the measured iterations, each phase under an NVTX range."""
+def _implementations(workload: Workload) -> dict[str, Callable[[], torch.Tensor]]:
+    """The implementations the workload provides, in ``IMPLEMENTATIONS`` order."""
+    fns = {"torch_native": workload.torch_native, "torch_eager": workload.torch_eager, "triton": workload.run}
+    return {key: fns[key] for key in IMPLEMENTATIONS if fns[key] is not None}
+
+
+def _profile_invocations(label: str, fn: Callable[[], torch.Tensor], color: int) -> None:
+    """Warm up, then ``measurement_iterations`` separate invocations, each isolated by device
+    synchronisation on both sides and wrapped in its own NVTX range."""
     import nvtx
 
+    bench = SHARED["benchmark"]
     with nvtx.annotate(f"{label}_warmup", color=color):
-        for _ in range(SHARED["benchmark"]["warmup_iterations"]):
+        for _ in range(bench["warmup_iterations"]):
             fn()
         torch.cuda.synchronize()
-    with nvtx.annotate(f"{label}_single_invocation", color=color):
-        fn()
-        torch.cuda.synchronize()
+    with nvtx.annotate(f"{label}_measured_workload", color=color):
+        for i in range(bench["measurement_iterations"]):
+            with nvtx.annotate(f"{label}_invocation_{i}", color=color):
+                fn()
+                torch.cuda.synchronize()
 
 
 def _profile_child(name: str, workload: Workload) -> int:
-    """Runs under nsys: compile + warm up, then the annotated workload. No timing here.
+    """Runs under nsys: for each implementation, warm up and then the separate, isolated invocations.
 
-    NVTX ranges: ``<name>:<impl>_{warmup,measured_workload}`` for each implementation the workload
-    provides, in ``IMPLEMENTATIONS`` order: torch_native, torch_eager, triton.
+    No timing is taken here; the profile shows which kernels each invocation launches and in what
+    order. NVTX ranges, for each implementation the workload provides in ``IMPLEMENTATIONS`` order
+    (torch_native, torch_eager, triton): ``<name>:<impl>_warmup``, then
+    ``<name>:<impl>_measured_workload`` containing ``<name>:<impl>_invocation_<i>`` for
+    i = 0 .. measurement_iterations - 1.
     """
-    fns = {"torch_native": workload.torch_native, "torch_eager": workload.torch_eager, "triton": workload.run}
-    for key in IMPLEMENTATIONS:
-        if fns[key] is not None:
-            _annotated_iterations(f"{name}:{key}", fns[key], color=nvtx_color(key))
+    for key, fn in _implementations(workload).items():
+        _profile_invocations(f"{name}:{key}", fn, color=nvtx_color(key))
     return 0
 
 
@@ -91,16 +109,27 @@ def _print_summary(meta: dict[str, Any], path: str) -> None:
     if corr:
         print(f"   correct  {'PASS' if corr['passed'] else 'FAIL'}  max_abs={corr['max_abs_error']:.3e}  "
               f"max_rel={corr['max_rel_error']:.3e}  (atol={corr['tolerance']['atol']}, rtol={corr['tolerance']['rtol']})")
+    nvtx = prof.get("nvtx_invocations") or {}
     for impl, res in bench.get("implementations", {}).items():
-        for key in ("gpu", "end_to_end"):
-            b = res[key]
-            print(f"   {impl:<8} {key:<10} mean {b['mean']:8.3f} us  std {b['std']:7.3f}  "
+        rows = [("gpu", res["gpu"]), ("end_to_end", res["end_to_end"])]
+        for key, short in (("cpu", "nvtx_cpu"), ("gpu_projection", "nvtx_gpu"), ("gpu_kernel_time", "kernels")):
+            if isinstance(nvtx.get(impl), dict) and key in nvtx[impl]:
+                rows.append((short, nvtx[impl][key]))
+        for key, b in rows:
+            print(f"   {impl:<12} {key:<10} mean {b['mean']:8.3f} us  std {b['std']:7.3f}  "
                   f"median {b['median']:8.3f}  (n={b['samples']}, {b['method']})")
+        if "effective_bandwidth" in res:
+            bw = res["effective_bandwidth"]
+            print(f"   {impl:<12} {'est. eff. bandwidth':<19} {bw['value']:8.2f} GB/s  "
+                  f"({bw['bytes_transferred']} B / median GPU time)")
         if res["gpu"]["host_bound_samples"]:
             print(f"   warning  {impl}: {res['gpu']['host_bound_samples']} GPU samples were host-bound; "
                   "increase SHARED['benchmark']['sleep_cycles']")
     if prof:
         print(f"   nsys     {prof.get('status')}  {prof.get('report_path') or prof.get('reason') or prof.get('log', '')}")
+        for impl, info in (prof.get("kernel_csvs") or {}).items():
+            if isinstance(info, dict):
+                print(f"   csv      {impl:<12} {info.get('path') or info.get('error')}")
     if meta.get("error"):
         print(f"   error    {meta['error']['message']}")
     print(f"   metadata {path}\n")
@@ -193,6 +222,11 @@ def main(
                     for impl, fn in _implementations(workload).items()
                 },
             }
+            if workload.bytes_transferred is not None:
+                for res in meta["benchmark"]["implementations"].values():
+                    res["effective_bandwidth"] = effective_bandwidth(
+                        workload.bytes_transferred, res["gpu"]["median"], workload.bytes_assumption
+                    )
             prof_cfg = SHARED["profiling"]
             if prof_cfg["enabled"] and not args.no_profile:
                 meta["profiling"] = run_nsys(module, artifact_dir, prof_cfg)

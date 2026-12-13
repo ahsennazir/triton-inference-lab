@@ -47,10 +47,9 @@ def git_info() -> dict[str, Any]:
     }
     if dirty:
         # The commit alone does not identify the source of a dirty tree. Hash the
-        # tracked diff and list changed paths so the run can be traced back.
+        # tracked diff so the run can be traced back.
         diff = _run(["git", "diff", "HEAD"]) or ""
         info["diff_sha256"] = hashlib.sha256(diff.encode()).hexdigest()
-        info["changed_paths"] = [line[3:] for line in status.splitlines() if line]
     return info
 
 

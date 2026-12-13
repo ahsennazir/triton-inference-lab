@@ -61,6 +61,29 @@ def summarize(samples_us: list[float]) -> dict[str, Any]:
     }
 
 
+def effective_bandwidth(bytes_transferred: int, median_us: float, assumption: str | None = None) -> dict[str, Any]:
+    """Estimated Effective Bandwidth (GB/s): logical bytes / median GPU execution time.
+
+    ``bytes_transferred`` is the workload's *logical* memory traffic (each tensor counted once),
+    not measured DRAM traffic. The time is the total GPU execution time of one invocation,
+    computation included; no attempt is made to isolate memory-transfer time. The same bytes
+    and formula are applied to every implementation, so the values are directly comparable
+    (and are proportional to 1 / median latency).
+    """
+    median_ms = median_us / 1e3
+    return {
+        "label": "Estimated Effective Bandwidth (GB/s)",
+        "unit": "GB/s",
+        "value": bytes_transferred / (median_ms * 1e6),
+        "bytes_transferred": bytes_transferred,
+        "time_basis": "median GPU time (cuda_events_per_invocation)",
+        "median_ms": median_ms,
+        "formula": "bytes_transferred / (median_ms * 1e6)",
+        "assumption": assumption,
+        "note": "Logical traffic over total GPU execution time (compute included); not measured DRAM bandwidth.",
+    }
+
+
 def _gpu_time(fn: Callable[[], Any], iterations: int, sleep_cycles: int) -> tuple[list[float], int]:
     """One CUDA-event pair per invocation; returns (samples in us, host-bound sample count)."""
     samples, host_bound = [], 0
