@@ -27,7 +27,7 @@ Where:
 #### Benchmark results
 
 **Fused Triton RMSNorm: 1.96× faster end to end and 6.3× faster on the GPU than PyTorch.**
-<sub>Measured in FP32 on an RTX 2000 Ada with input shape $(64, 1024)$. Values are medians of 100 invocations at commit `ab33bfef7278`.</sub>
+<sub>Measured in FP32 on an RTX 2000 Ada with input shape (64, 1024). Values are medians of 100 invocations at commit <code>ab33bfef7278</code>.</sub>
 
 | Implementation | Kernels | Latency (µs) | GPU kernel time (µs) | Speedup |
 | --- | :-: | --: | --: | --: |
@@ -48,12 +48,12 @@ Kernel execution only: no CPU dispatch, launch latency or idle time between kern
 
 | # | Kernel | Computes | Time (µs) |
 | :-: | --- | --- | --: |
-| 1 | `vectorized_elementwise_kernel` | $x^2$ | 1.408 ± 0.016 |
-| 2 | `reduce_kernel` | $\operatorname{mean}(x^2)$ | 3.296 ± 0.021 |
-| 3 | `vectorized_elementwise_kernel` | $+\,\varepsilon$ | 1.088 ± 0.012 |
-| 4 | `vectorized_elementwise_kernel` | $r = \operatorname{rsqrt}(\cdot)$ | 1.184 ± 0.016 |
-| 5 | `elementwise_kernel` | $x \cdot r$ | 2.016 ± 0.016 |
-| 6 | `elementwise_kernel` | $\cdot\,\gamma$ | 2.112 ± 0.016 |
+| 1 | `vectorized_elementwise_kernel` | x² | 1.408 ± 0.016 |
+| 2 | `reduce_kernel` | mean(x²) | 3.296 ± 0.021 |
+| 3 | `vectorized_elementwise_kernel` | + ε | 1.088 ± 0.012 |
+| 4 | `vectorized_elementwise_kernel` | r = rsqrt(mean + ε) | 1.184 ± 0.016 |
+| 5 | `elementwise_kernel` | x × r | 2.016 ± 0.016 |
+| 6 | `elementwise_kernel` | × γ | 2.112 ± 0.016 |
 | | **Torch total** | | **11.104 ± 0.037** |
 | 1 | `rmsnorm_kernel` | **Triton, all of the above, fused** | **1.760 ± 0.019** |
 
@@ -66,7 +66,7 @@ Kernel execution only: no CPU dispatch, launch latency or idle time between kern
 
 Median ± standard deviation over 100 invocations (µs).
 
-**Estimated Effective Bandwidth.** Logical bytes moved by one invocation, divided by its median time. Each tensor is counted once: read $x$, read $\gamma$, write $y$. Intermediate tensors are not counted, and this is not measured DRAM bandwidth.
+**Estimated Effective Bandwidth.** Logical bytes moved by one invocation, divided by its median time. Each tensor is counted once: read x, read γ, write y. Intermediate tensors are not counted, and this is not measured DRAM bandwidth.
 
 ```math
 \text{bytes} = \underbrace{2 \cdot B \cdot H \cdot s}_{\text{read } x,\ \text{write } y} + \underbrace{H \cdot s}_{\text{read } \gamma} = 2 \cdot 64 \cdot 1024 \cdot 4 + 1024 \cdot 4 = 528{,}384\ \text{B}
@@ -80,7 +80,7 @@ Median ± standard deviation over 100 invocations (µs).
 \text{e.g. Triton, kernels only:}\quad \frac{528{,}384}{0.001760 \cdot 10^{6}} = 300.2\ \text{GB/s}
 ```
 
-with $s = 4$ bytes per FP32 element. The same bytes are used for every implementation, so bandwidth ratios equal latency ratios.
+where s = 4 bytes per FP32 element. The same bytes are used for every implementation, so bandwidth ratios equal latency ratios.
 
 
 | Implementation | Latency | GPU incl. launch gaps | GPU kernel time | Bandwidth, end to end | Bandwidth, kernels only |
@@ -98,11 +98,11 @@ with $s = 4$ bytes per FP32 element. The same bytes are used for every implement
 
 <br>
 
-| | |
+| Item | Value |
 | --- | --- |
 | Hardware | NVIDIA RTX 2000 Ada Generation (sm_89, 16 GB) |
 | Software | PyTorch 2.8.0 (CUDA 12.8), Triton 3.4.0 |
-| Workload | RMSNorm forward, FP32, input $(B, H) = (64, 1024)$, $\varepsilon = 10^{-6}$ |
+| Workload | RMSNorm forward, FP32, input (B, H) = (64, 1024), ε = 1e-6 |
 | Protocol | 20 warm-up calls, then 100 independent invocations per implementation, synchronised between calls, warm L2 |
 | Latency timing | Host wall-clock around the call and `torch.cuda.synchronize()` |
 | GPU timing | CUDA events, no profiler attached |
